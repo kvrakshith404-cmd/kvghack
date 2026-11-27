@@ -301,6 +301,7 @@ async function startServer() {
           docs: docSummaries,
           chunks: fullChunksWithScore,
           learningDepth,
+          focusQuery: question,
           forceRefresh,
         });
       } else if (mode === 'skimming') {
@@ -308,15 +309,24 @@ async function startServer() {
           docs: docSummaries,
           chunks: fullChunksWithScore,
           learningDepth,
+          focusQuery: question,
           forceRefresh,
         });
       } else if (mode === 'graph') {
-        const { positionedNodes, validEdges } = await synthesizeKnowledgeGraphFromChunks({
+        const rawCodeAnalysis =
+          typeof req.body?.code_analysis === 'string'
+            ? JSON.parse(req.body.code_analysis)
+            : req.body?.code_analysis;
+        const { positionedNodes, validEdges, code_analysis } = await synthesizeKnowledgeGraphFromChunks({
           chunks: fullChunksWithScore,
+          focusQuery: question,
           forceRefresh,
+          codeAnalysis: rawCodeAnalysis || undefined,
         });
         result = {
           session_id: 'quick-session',
+          problem_statement: code_analysis?.problem_statement || '',
+          code_analysis,
           nodes: positionedNodes.map((n) => ({
             id: n.key,
             step_order: n.step_order,
@@ -328,6 +338,8 @@ async function startServer() {
             state_transition: n.state_transition,
             summary: n.summary,
             pages: n.pages,
+            map_version: n.map_version,
+            problem_statement: n.problem_statement,
             x: n.x,
             y: n.y,
             z: n.z,
@@ -417,6 +429,7 @@ async function startServer() {
         docs,
         chunks,
         learningDepth: String(req.body?.learning_depth || 'beginner'),
+        focusQuery: String(req.body?.question || ''),
         forceRefresh: Boolean(req.body?.force_refresh),
       });
       res.json(result);
@@ -437,6 +450,7 @@ async function startServer() {
         docs,
         chunks,
         learningDepth: String(req.body?.learning_depth || 'beginner'),
+        focusQuery: String(req.body?.question || ''),
         forceRefresh: Boolean(req.body?.force_refresh),
       });
       res.json(result);
@@ -453,12 +467,16 @@ async function startServer() {
       if (!chunks.length) {
         return sendApiError(res, 400, 'NO_DOCS', 'Please upload at least one document first.');
       }
-      const { positionedNodes, validEdges } = await synthesizeKnowledgeGraphFromChunks({
+      const { positionedNodes, validEdges, code_analysis } = await synthesizeKnowledgeGraphFromChunks({
         chunks,
+        focusQuery: String(req.body?.question || ''),
         forceRefresh: Boolean(req.body?.force_refresh),
+        codeAnalysis: req.body?.code_analysis || undefined,
       });
       res.json({
         session_id: sessionId,
+        problem_statement: code_analysis?.problem_statement || '',
+        code_analysis,
         nodes: positionedNodes.map((n) => ({
           id: n.key,
           step_order: n.step_order,
@@ -470,6 +488,8 @@ async function startServer() {
           state_transition: n.state_transition,
           summary: n.summary,
           pages: n.pages,
+          map_version: n.map_version,
+          problem_statement: n.problem_statement,
           x: n.x,
           y: n.y,
           z: n.z,

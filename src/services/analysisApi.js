@@ -48,6 +48,7 @@ export async function askQuestion({
 export async function runDocumentBundle({
   documentIds,
   sessionId = null,
+  question = '',
   learningDepth = 'beginner',
   forceRefresh = false,
 }) {
@@ -60,6 +61,7 @@ export async function runDocumentBundle({
     body: {
       docs,
       chunks,
+      question,
       learning_depth: learningDepth,
       force_refresh: Boolean(forceRefresh),
     },
@@ -68,7 +70,7 @@ export async function runDocumentBundle({
   if (sessionId) {
     await Promise.all([
       bundle?.skimming ? saveSessionSummary(sessionId, bundle.skimming) : Promise.resolve(),
-      bundle?.graph ? saveSessionGraph(sessionId, bundle.graph) : Promise.resolve(),
+      bundle?.graph ? saveSessionGraph(sessionId, { nodes: bundle.graph.nodes, edges: bundle.graph.edges }) : Promise.resolve(),
     ]);
   }
   return bundle;
@@ -77,6 +79,7 @@ export async function runDocumentBundle({
 export async function runTopicSkimming({
   documentIds,
   sessionId = null,
+  question = '',
   learningDepth = 'beginner',
   forceRefresh = false,
 }) {
@@ -89,6 +92,7 @@ export async function runTopicSkimming({
     body: {
       docs,
       chunks,
+      question,
       learning_depth: learningDepth,
       force_refresh: Boolean(forceRefresh),
     },
@@ -99,7 +103,13 @@ export async function runTopicSkimming({
   return result;
 }
 
-export async function generateKnowledgeGraph({ documentIds, sessionId, forceRefresh = false }) {
+export async function generateKnowledgeGraph({
+  documentIds,
+  sessionId,
+  question = '',
+  codeAnalysis = null,
+  forceRefresh = false,
+}) {
   const { chunks } = await loadChunksForDocuments(documentIds);
   if (!chunks.length) {
     throw new Error('Upload at least one document first.');
@@ -109,11 +119,13 @@ export async function generateKnowledgeGraph({ documentIds, sessionId, forceRefr
     body: {
       chunks,
       session_id: sessionId || 'session',
+      question,
+      code_analysis: codeAnalysis,
       force_refresh: Boolean(forceRefresh),
     },
   });
   if (sessionId && graph) {
-    await saveSessionGraph(sessionId, graph);
+    await saveSessionGraph(sessionId, { nodes: graph.nodes, edges: graph.edges });
   }
   return graph;
 }
@@ -184,6 +196,7 @@ export async function quickAnalyze({
   researchMode = 'comparison',
   learningDepth = 'beginner',
   selectedTool = 'brief-description',
+  codeAnalysis = null,
   forceRefresh = false,
 }) {
   if (files && files.length > 0) {
@@ -194,6 +207,9 @@ export async function quickAnalyze({
     formData.append('research_mode', researchMode);
     formData.append('learning_depth', learningDepth);
     formData.append('selected_tool', selectedTool);
+    if (codeAnalysis) {
+      formData.append('code_analysis', JSON.stringify(codeAnalysis));
+    }
     formData.append('force_refresh', String(Boolean(forceRefresh)));
     return apiRequest('/quick-analyze', {
       method: 'POST',
@@ -212,6 +228,7 @@ export async function quickAnalyze({
       research_mode: researchMode,
       learning_depth: learningDepth,
       selected_tool: selectedTool,
+      code_analysis: codeAnalysis,
       force_refresh: Boolean(forceRefresh),
     },
   });

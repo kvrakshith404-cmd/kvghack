@@ -610,6 +610,13 @@ const actions = {
         }
         const hasSummary = Boolean(summary && (summary.executive_summary || summary.topics?.length));
         const hasGraph = Boolean(graph && graph.nodes?.length);
+        const isGraphStale =
+          hasGraph &&
+          (graph.nodes[0]?.map_version !== 'v10' ||
+            (summary?.code_analysis?.problem_statement &&
+              graph.nodes[0]?.problem_statement &&
+              summary.code_analysis.problem_statement.slice(0, 120) !==
+                String(graph.nodes[0].problem_statement).slice(0, 120)));
         if (hasSummary) {
           state.liveSkimming = summary;
           const topicCount = summary.topics?.length || 0;
@@ -623,12 +630,13 @@ const actions = {
         if (docIds.length > 0) {
           void actions.syncActiveExtractedDocs(docIds);
         }
-        if ((!hasSummary || !hasGraph) && docIds.length > 0) {
+        if ((!hasSummary || !hasGraph || isGraphStale) && docIds.length > 0) {
           void actions.runLiveBundle({
             docIds,
             sessionId: sess.id,
             question: sess.prompt,
             targetTab: state.activeWorkspaceTab,
+            forceRefresh: isGraphStale,
           });
         }
       } catch (err) {
@@ -656,11 +664,18 @@ const actions = {
       }
       persist();
       renderApp();
-      if (state.quickExtractedDocs.length > 0 && (!state.liveSkimming || !state.liveGraphData)) {
+      const isQuickGraphStale =
+        Boolean(state.liveGraphData?.nodes?.length) &&
+        state.liveGraphData.nodes[0]?.map_version !== 'v10';
+      if (
+        state.quickExtractedDocs.length > 0 &&
+        (!state.liveSkimming || !state.liveGraphData || isQuickGraphStale)
+      ) {
         void actions.runLiveBundle({
           sessionId: sess.id,
           question: sess.prompt,
           targetTab: state.activeWorkspaceTab,
+          forceRefresh: isQuickGraphStale,
         });
       }
       return;
@@ -747,8 +762,13 @@ const actions = {
       void actions.runLiveOverviewRag();
     } else if (safeTab === 'skimming' && !state.liveSkimming && !state.loadingFlags?.skimming) {
       void actions.runLiveTopicSkimming();
-    } else if (safeTab === 'graph' && !state.liveGraphData && !state.loadingFlags?.graph) {
-      void actions.runLiveKnowledgeGraph();
+    } else if (safeTab === 'graph' && !state.loadingFlags?.graph) {
+      const isGraphMissingOrStale =
+        !state.liveGraphData ||
+        (state.liveGraphData.nodes?.length > 0 && state.liveGraphData.nodes[0]?.map_version !== 'v10');
+      if (isGraphMissingOrStale) {
+        void actions.runLiveKnowledgeGraph({ forceRefresh: Boolean(state.liveGraphData) });
+      }
     }
   },
 
@@ -847,6 +867,8 @@ const actions = {
   loadExecutionStepsIntoGraph(steps = []) {
     if (!Array.isArray(steps) || steps.length === 0) return;
     const count = Math.max(1, steps.length);
+    const qaProblem =
+      state.liveOverview?.code_analysis?.problem_statement || getActiveSessionPrompt() || '';
     const nodes = steps.map((st, idx) => {
       const t = count === 1 ? 0.5 : idx / (count - 1);
       const verb = String(st.operation_verb || 'COMPUTE').toUpperCase();
@@ -861,6 +883,8 @@ const actions = {
         state_transition: st.state_transition || '',
         summary: st.summary || '',
         pages: st.pages || 'Document',
+        map_version: 'v10',
+        problem_statement: qaProblem.slice(0, 300),
         x: Number((-4.6 + t * 9.2).toFixed(2)),
         y: Number((-1.1 + t * 2.5 + Math.sin(t * Math.PI * 2) * 0.55).toFixed(2)),
         z: Number((Math.sin(t * Math.PI * 1.8) * 2.3).toFixed(2)),
@@ -878,6 +902,7 @@ const actions = {
     }
     state.liveGraphData = {
       session_id: state.activeSessionId || 'qa-steps',
+      problem_statement: qaProblem,
       nodes,
       edges,
     };
@@ -1494,6 +1519,7 @@ const actions = {
         const res = await analysisApi.runDocumentBundle({
           documentIds: resolvedDocIds,
           sessionId: sid,
+          question: question || getActiveSessionPrompt(),
           learningDepth: state.learningDepth,
           forceRefresh,
         });
@@ -1589,6 +1615,7 @@ const actions = {
         state.liveSkimming = await analysisApi.runTopicSkimming({
           documentIds: docIds,
           sessionId: state.activeSessionId || null,
+          question: getActiveSessionPrompt(),
           learningDepth: state.learningDepth,
           forceRefresh,
         });
@@ -1617,10 +1644,21 @@ const actions = {
       renderApp();
       return;
     }
+    if (forceRefresh) {
+      await actions.runLiveBundle({
+        docIds: useQuick ? null : docIds,
+        sessionId: state.activeSessionId,
+        question: getActiveSessionPrompt(),
+        targetTab: state.activeWorkspaceTab || 'graph',
+        forceRefresh: true,
+      });
+      return;
+    }
     state.loadingFlags.graph = true;
     state.backendErrors.graph = null;
     renderApp();
     try {
+      const existingCodeAnalysis = state.liveSkimming?.code_analysis || null;
       const graph = useQuick
         ? (
             await analysisApi.quickAnalyze({
@@ -1628,15 +1666,22 @@ const actions = {
               question: getActiveSessionPrompt(),
               mode: 'graph',
               learningDepth: state.learningDepth,
-              forceRefresh,
+              selectedTool: state.selectedToolId,
+              codeAnalysis: existingCodeAnalysis,
+              forceRefresh: false,
             })
           ).result
         : await analysisApi.generateKnowledgeGraph({
             documentIds: docIds,
             sessionId: state.activeSessionId,
-            forceRefresh,
+            question: getActiveSessionPrompt(),
+            codeAnalysis: existingCodeAnalysis,
+            forceRefresh: false,
           });
       state.liveGraphData = graph;
+      if (graph?.code_analysis && state.liveSkimming && !state.liveSkimming.code_analysis) {
+        state.liveSkimming = { ...state.liveSkimming, code_analysis: graph.code_analysis };
+      }
       if (graph.nodes?.length) {
         state.selectedGraphNodeId = graph.nodes[0].id;
       }

@@ -339,8 +339,13 @@ export function renderKnowledgeGraphTab(state) {
   const selectedNode = nodes.find((n) => n.id === selectedId) || nodes[0];
   const activeFilter = state.graphTypeFilter || 'all';
   const mode = state.graphViewMode || '3d';
-  const codeAnalysis = state.liveSkimming?.code_analysis;
-  const problemStatement = isLive ? codeAnalysis?.problem_statement : '';
+  const codeAnalysis = state.liveGraphData?.code_analysis || state.liveSkimming?.code_analysis;
+  const problemStatement = isLive
+    ? state.liveGraphData?.problem_statement ||
+      state.liveGraphData?.nodes?.[0]?.problem_statement ||
+      codeAnalysis?.problem_statement ||
+      ''
+    : '';
 
   return `
     <div class="kf-demo-banner">

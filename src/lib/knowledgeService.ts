@@ -759,26 +759,53 @@ function selectProblemAndCodeChunks(chunks: RetrievedChunk[], maxChars = 14000):
   );
 }
 
+function extractEffectiveFocusQuery(focusQuery?: string): string {
+  const q = String(focusQuery || '').trim();
+  if (!q) return '';
+  if (
+    /^(?:summarize,\s*highlight\s+main\s+topics|analyze\s+.+\s+and\s+extract\s+key\s+content|synthesi[sz]e\s+key\s+concepts)/i.test(
+      q
+    )
+  ) {
+    return '';
+  }
+  return q.slice(0, 1200);
+}
+
 export async function synthesizeCodeAnalysisFromChunks({
   chunks,
+  focusQuery = '',
   forceRefresh = false,
 }: {
   chunks: RetrievedChunk[];
+  focusQuery?: string;
   forceRefresh?: boolean;
 }): Promise<CodeAnalysisResult> {
   const validChunks = assertValidChunks(chunks);
+  const effectiveQuery = extractEffectiveFocusQuery(focusQuery);
   const codeChunks = selectProblemAndCodeChunks(validChunks, 14000);
   const hasExplicitCode = codeChunks.length > 0;
-  const targetChunks = hasExplicitCode
-    ? codeChunks
-    : sampleFullDocumentCoverage(validChunks, 14000);
+  const focusedChunks = effectiveQuery
+    ? rankChunksFast(validChunks, effectiveQuery, 12)
+    : [];
+  const targetChunks = effectiveQuery
+    ? Array.from(
+        new Map(
+          [...focusedChunks, ...(hasExplicitCode ? codeChunks : sampleFullDocumentCoverage(validChunks, 8000))].map(
+            (c) => [`${c.documentId}:${c.pageNumber}:${c.chunkIndex}`, c]
+          )
+        ).values()
+      ).slice(0, 14)
+    : hasExplicitCode
+      ? codeChunks
+      : sampleFullDocumentCoverage(validChunks, 14000);
 
   if (!targetChunks.length) {
     return normalizeCodeAnalysis({ has_code: false });
   }
 
   const cacheKey = makeDocFingerprint(
-    hasExplicitCode ? 'algo-code-v9' : 'algo-doc-v9',
+    `${hasExplicitCode ? 'algo-code-v10' : 'algo-doc-v10'}:${effectiveQuery.slice(0, 80)}`,
     targetChunks
   );
   if (!forceRefresh) {
@@ -788,12 +815,16 @@ export async function synthesizeCodeAnalysisFromChunks({
     if (inflight) return inflight;
   }
 
+  const queryFocusRule = effectiveQuery
+    ? `\n- Focus specifically on solving or modeling the user's Problem / Prompt: "${effectiveQuery}" using the uploaded document.`
+    : '';
+
   const systemInstruction = hasExplicitCode
     ? `Analyze the problem statement, code, or algorithm inside <untrusted_source_document>.
 Rules:
 - Set has_code: true.
 - Detect language, write a crisp problem_statement grounded in the text with [Page X] citation, 4-6 sequential how_to_solve steps (<= 220 chars each), every data_structure_used (name, purpose, operations) found in the text, complexity_summary (Time & Space complexity), and concise annotated_solution_code (<= 24 lines with step comments).
-- Base EVERY step, symbol, and detail strictly on <untrusted_source_document>.`
+- Base EVERY step, symbol, and detail strictly on <untrusted_source_document>.${queryFocusRule}`
     : `Derive a clear, structured Algorithm & Step-by-Step Solution strictly from the uploaded document content inside <untrusted_source_document>.
 Rules:
 - ALWAYS set has_code: true.
@@ -802,13 +833,17 @@ Rules:
 - how_to_solve: 4-6 sequential, actionable algorithm steps (<= 220 chars each) modeling how the document's method, workflow, decision rules, or calculation operates from input to output, citing [Page X].
 - data_structures_used: 2-5 key inputs, state variables, records, entities, or components explicitly mentioned in the document (with name, purpose, and operations/transitions).
 - complexity_summary: Concise complexity or operational bound (e.g., "O(n) sequential pass · Bounded by N items/stages" or exact complexity if stated in the document).
-- annotated_solution_code: Clean, readable structured pseudocode/algorithm (10-24 lines) with inline step comments that faithfully represents ONLY the rules, steps, and entities present in <untrusted_source_document>. Never fabricate unrelated facts.`;
+- annotated_solution_code: Clean, readable structured pseudocode/algorithm (10-24 lines) with inline step comments that faithfully represents ONLY the rules, steps, and entities present in <untrusted_source_document>. Never fabricate unrelated facts.${queryFocusRule}`;
+
+  const contentsPayload = effectiveQuery
+    ? `Problem / Focus Prompt: ${effectiveQuery}\n\n${formatUntrustedSources(targetChunks)}`
+    : formatUntrustedSources(targetChunks);
 
   const runPromise = generateStructuredJson<CodeAnalysisResult>({
     preferFastModel: true,
     thinkingLevel: ThinkingLevel.LOW,
     systemInstruction,
-    contents: formatUntrustedSources(targetChunks),
+    contents: contentsPayload,
     responseSchema: CODE_ANALYSIS_SCHEMA,
   })
     .then((res) => {
@@ -998,14 +1033,19 @@ export async function synthesizeTopicSkimmingFromChunks({
   docs,
   chunks,
   learningDepth,
+  focusQuery = '',
   forceRefresh = false,
+  codeAnalysis: precomputedCodeAnalysis,
 }: {
   docs: Array<{ originalFilename: string; totalPages: number }>;
   chunks: RetrievedChunk[];
   learningDepth: string;
+  focusQuery?: string;
   forceRefresh?: boolean;
+  codeAnalysis?: CodeAnalysisResult;
 }) {
   const validChunks = assertValidChunks(chunks);
+  const effectiveQuery = extractEffectiveFocusQuery(focusQuery);
   const totalWords = validChunks.reduce((acc, c) => acc + c.content.split(/\s+/).length, 0);
   const estimatedTotalMinutes = Math.max(1, Math.round(totalWords / 200));
   const maxPage = Math.max(
@@ -1014,8 +1054,11 @@ export async function synthesizeTopicSkimmingFromChunks({
     1
   );
 
-  const cacheKey = makeDocFingerprint(`skim-v9:${learningDepth}`, validChunks);
-  if (!forceRefresh) {
+  const cacheKey = makeDocFingerprint(
+    `skim-v10:${learningDepth}:${effectiveQuery.slice(0, 80)}`,
+    validChunks
+  );
+  if (!forceRefresh && !precomputedCodeAnalysis) {
     const cached = getCachedAnalysis<{
       document_title: string;
       executive_summary: string;
@@ -1038,7 +1081,9 @@ export async function synthesizeTopicSkimmingFromChunks({
 
   const [partDigests, codeAnalysis] = await Promise.all([
     analyzeCorpusInParts(validChunks, forceRefresh),
-    synthesizeCodeAnalysisFromChunks({ chunks: validChunks, forceRefresh }),
+    precomputedCodeAnalysis
+      ? Promise.resolve(precomputedCodeAnalysis)
+      : synthesizeCodeAnalysisFromChunks({ chunks: validChunks, focusQuery: effectiveQuery, forceRefresh }),
   ]);
 
   const isMultiPart = partDigests.length > 0;
@@ -1148,12 +1193,14 @@ function buildRoadmapPositionsAndEdges(
     label: string;
     is_roadmap?: boolean;
   }>,
-  isCodeGraph = true
+  isCodeGraph = true,
+  problemStatement = ''
 ) {
   const ordered = [...rawNodes].sort(
     (a, b) => (Number(a.step_order) || 0) - (Number(b.step_order) || 0)
   );
   const count = Math.max(1, ordered.length);
+  const problemSnippet = String(problemStatement || '').slice(0, 300);
 
   // Arrange nodes along an unmistakable 3D ascending roadmap path from First Step (-X) -> Final Step (+X)
   const positionedNodes = ordered.map((node, idx) => {
@@ -1190,6 +1237,8 @@ function buildRoadmapPositionsAndEdges(
       operation_verb: operationVerb,
       data_structure: String(node.data_structure || '').slice(0, 120),
       state_transition: String(node.state_transition || '').slice(0, 200),
+      map_version: 'v10',
+      problem_statement: problemSnippet,
       x,
       y,
       z,
@@ -1246,87 +1295,112 @@ function buildRoadmapPositionsAndEdges(
 
 export async function synthesizeKnowledgeGraphFromChunks({
   chunks,
+  focusQuery = '',
   forceRefresh = false,
   codeAnalysis,
 }: {
   chunks: RetrievedChunk[];
+  focusQuery?: string;
   forceRefresh?: boolean;
   codeAnalysis?: CodeAnalysisResult;
 }) {
   const validChunks = assertValidChunks(chunks);
-  const cacheKey = makeDocFingerprint('graph-v9', validChunks);
-  if (!forceRefresh) {
-    const cached = getCachedAnalysis<ReturnType<typeof buildRoadmapPositionsAndEdges>>(cacheKey);
+  const effectiveQuery = extractEffectiveFocusQuery(focusQuery);
+  const resolvedCodeAnalysis = codeAnalysis
+    ? normalizeCodeAnalysis(codeAnalysis)
+    : await synthesizeCodeAnalysisFromChunks({
+        chunks: validChunks,
+        focusQuery: effectiveQuery,
+        forceRefresh,
+      });
+
+  const cacheKey = makeDocFingerprint(
+    `graph-v10:${effectiveQuery.slice(0, 60)}:${resolvedCodeAnalysis.problem_statement.slice(0, 80)}`,
+    validChunks
+  );
+  if (!forceRefresh && !codeAnalysis) {
+    const cached = getCachedAnalysis<{
+      positionedNodes: ReturnType<typeof buildRoadmapPositionsAndEdges>['positionedNodes'];
+      validEdges: ReturnType<typeof buildRoadmapPositionsAndEdges>['validEdges'];
+      code_analysis: CodeAnalysisResult;
+    }>(cacheKey);
     if (cached) return cached;
   }
 
-  const [partDigests, resolvedCodeAnalysis] = await Promise.all([
-    analyzeCorpusInParts(validChunks, forceRefresh),
-    codeAnalysis
-      ? Promise.resolve(codeAnalysis)
-      : synthesizeCodeAnalysisFromChunks({ chunks: validChunks, forceRefresh }),
-  ]);
-
-  const isMultiPart = partDigests.length > 0;
-  const codeContext = selectCodeChunks(validChunks, 4500);
-  const hasRealCode =
-    codeContext.length > 0 || partDigests.some((p) => Boolean(p.has_code));
+  const solveSteps = Array.isArray(resolvedCodeAnalysis.how_to_solve)
+    ? resolvedCodeAnalysis.how_to_solve.filter(Boolean)
+    : [];
   const hasAlgorithm = Boolean(
     resolvedCodeAnalysis?.has_code &&
-      (resolvedCodeAnalysis.problem_statement || resolvedCodeAnalysis.how_to_solve?.length)
+      (resolvedCodeAnalysis.problem_statement || solveSteps.length > 0)
   );
-  const isAlgorithmGraph = hasRealCode || hasAlgorithm;
 
-  const algorithmAnchor = hasAlgorithm
-    ? `Target Problem Statement & Derived Algorithm (MUST match 1-to-1):
-Problem Statement: ${resolvedCodeAnalysis.problem_statement || 'See source document'}
-Language / Mode: ${resolvedCodeAnalysis.language || 'Algorithm'}
+  let isAlgorithmGraph = hasAlgorithm;
+  let graphInput = '';
+  let graphSystemInstruction = '';
+
+  if (hasAlgorithm && solveSteps.length >= 2) {
+    const focusedSourceChunks = rankChunksFast(
+      validChunks,
+      [effectiveQuery, resolvedCodeAnalysis.problem_statement, ...solveSteps].filter(Boolean).join(' '),
+      6
+    ).slice(0, 5);
+    const dsSummary =
+      (resolvedCodeAnalysis.data_structures_used || [])
+        .map((d) => `${d.name} (${d.purpose}; ops: ${d.operations})`)
+        .join(' | ') || 'Document entities';
+
+    graphInput = `Target Problem Statement (EVERY node must solve this exact problem):
+${resolvedCodeAnalysis.problem_statement || effectiveQuery || 'See source document'}
+
+Language / Approach: ${resolvedCodeAnalysis.language || 'Algorithm'}
 Complexity / Bounds: ${resolvedCodeAnalysis.complexity_summary || 'See source document'}
-Data Structures / Components: ${
-        (resolvedCodeAnalysis.data_structures_used || [])
-          .map((d) => `${d.name} (${d.purpose}; ops: ${d.operations})`)
-          .join(' | ') || 'Document entities'
-      }
-Step-by-Step Solution:
-${(resolvedCodeAnalysis.how_to_solve || [])
-  .map((step, i) => `${i + 1}. ${step}`)
-  .join('\n')}${
-        resolvedCodeAnalysis.annotated_solution_code
-          ? `\nReference Solution:\n${resolvedCodeAnalysis.annotated_solution_code}`
-          : ''
-      }`
-    : '';
+Data Structures / Components: ${dsSummary}
 
-  const sourcePayload = isMultiPart
-    ? `Full-Corpus Part Digests (${partDigests.length} parts):\n${formatPartDigestsPrompt(partDigests)}${
-        codeContext.length ? `\n\nKey Code/Algorithm Excerpts:\n${formatUntrustedSources(codeContext)}` : ''
-      }`
-    : formatUntrustedSources(sampleFullDocumentCoverage(validChunks, 16000));
+Exact Step-by-Step Solution (${solveSteps.length} steps — create EXACTLY ${solveSteps.length} nodes matching these 1-to-1):
+${solveSteps.map((step, i) => `Step ${i + 1}: ${step}`).join('\n')}${
+      resolvedCodeAnalysis.annotated_solution_code
+        ? `\n\nReference Solution:\n${resolvedCodeAnalysis.annotated_solution_code}`
+        : ''
+    }${
+      focusedSourceChunks.length
+        ? `\n\nSource Page Grounding Excerpts:\n${formatUntrustedSources(focusedSourceChunks)}`
+        : ''
+    }`;
 
-  const graphInput = algorithmAnchor
-    ? `${algorithmAnchor}\n\nGrounded Source Document Excerpts:\n${sourcePayload}`
-    : sourcePayload;
-
-  const graphSystemInstruction = isAlgorithmGraph
-    ? `Build a 100% Problem-Statement-Matched 3D Execution & Knowledge Roadmap strictly aligned with the Target Problem Statement, Data Structures / Components, and Step-by-Step Solution above.
+    graphSystemInstruction = `Build a 100% Problem-Statement-Matched 3D Execution & Knowledge Roadmap that maps the Target Problem Statement and Exact Step-by-Step Solution 1-to-1.
 CRITICAL RULES:
-- Every node MUST correspond directly to solving the stated Problem Statement and follow the exact progression of the Step-by-Step Solution from Step 1 to the final output.
-- Ground EVERY node ONLY in symbols, components, data structures, constraints, and [Page X] citations that actually appear in the Problem Statement, Step-by-Step Solution, or Source Document — NEVER invent unrelated software structures (like HashMap/Stack/RingBuffer) unless explicitly present in the input.
-- Extract 4 to 7 sequential nodes ordered by step_order 1..N (matching the Step-by-Step Solution order 1-to-1 whenever possible).
-- Trace the exact problem-solving pipeline: READ problem inputs/constraints -> BUILD/initialize components -> COMPUTE core logic/rules -> REMOVE/validate/prune -> OUTPUT final solution.
+- You MUST return EXACTLY ${solveSteps.length} nodes with step_order 1..${solveSteps.length}.
+- Node i (step_order = i) MUST directly correspond to Step i of the Exact Step-by-Step Solution solving the Target Problem Statement — do NOT skip steps, merge unrelated steps, or switch to unrelated chapters of the document.
+- Ground EVERY label, data_structure, state_transition, summary, and page citation ONLY in the Target Problem Statement, Data Structures / Components, Step-by-Step Solution, and Source Page Grounding Excerpts. NEVER invent structures (like HashMap/Stack/RingBuffer) unless named in the input.
 - For EVERY node provide:
-  - label: concise 2-5 word step name matching that step of the problem solution
-  - operation_verb: "READ" | "BUILD" | "COMPUTE" | "REMOVE" | "OUTPUT"
-  - data_structure: the exact data structure, input variable, or component from the Problem Statement/Data Structures list used in this step
-  - state_transition: exact input -> state change -> result for this step of the problem statement
-  - summary: 1 crisp factual sentence explaining how this step solves the Problem Statement, citing exact page number(s)
+  - key: "step-1" .. "step-${solveSteps.length}"
+  - step_order: integer 1..${solveSteps.length}
+  - label: crisp 2-5 word title for that exact Step i
+  - operation_verb: "READ" (step 1 / input parsing) | "BUILD" (initializing structure/state) | "COMPUTE" (core algorithm/rule) | "REMOVE" (pruning/filtering/validation) | "OUTPUT" (final step / return result)
+  - data_structure: the exact data structure, input variable, or component from Data Structures / Components used in Step i
+  - state_transition: concise exact state change for Step i (e.g., "input -> initialized state" or "candidate -> verified result")
+  - summary: 1 crisp sentence matching Step i and explaining how it advances solving the Problem Statement, citing [Page X]
   - pages: exact page reference(s) from the source
 - Allowed categories: core, method, evidence, gap, application.
-- Create sequential roadmap edges (step 1 -> ... -> N, is_roadmap: true) + 1-2 meaningful dependency/constraint cross-links (is_roadmap: false).`
-    : `Build a 100% content-accurate 3D Concept & Document Progression Map strictly from the uploaded document content (Pages 1..N).
+- Create sequential roadmap edges (step 1 -> step 2 -> ... -> step ${solveSteps.length}, is_roadmap: true) with descriptive action labels, plus 1-2 dependency cross-links if helpful (is_roadmap: false).`;
+  } else {
+    const partDigests = await analyzeCorpusInParts(validChunks, forceRefresh);
+    const isMultiPart = partDigests.length > 0;
+    const codeContext = selectCodeChunks(validChunks, 4500);
+    const hasRealCode =
+      codeContext.length > 0 || partDigests.some((p) => Boolean(p.has_code));
+    isAlgorithmGraph = hasRealCode || hasAlgorithm;
+
+    graphInput = isMultiPart
+      ? `Full-Corpus Part Digests (${partDigests.length} parts):\n${formatPartDigestsPrompt(partDigests)}${
+          codeContext.length ? `\n\nKey Code/Algorithm Excerpts:\n${formatUntrustedSources(codeContext)}` : ''
+        }`
+      : formatUntrustedSources(sampleFullDocumentCoverage(validChunks, 16000));
+
+    graphSystemInstruction = `Build a 100% content-accurate 3D Concept & Document Progression Map strictly from the uploaded document content (Pages 1..N).
 CRITICAL GROUNDING RULES:
-- This is a NON-CODE document. NEVER invent software engineering or programming terms (never write HashMap, Array, Stack, Queue, LinkedList, or RingBuffer unless literally present in the document).
-- Ground EVERY single node strictly in the actual topics, chapters, entities, arguments, mechanisms, and page numbers from the input.
+- Ground EVERY single node strictly in the actual topics, entities, mechanisms, and page numbers from the input.
 - Extract 5 to 7 sequential concepts/milestones ordered by step_order 1..N spanning from the beginning of the document through to the conclusion.
 - For EVERY node provide:
   - label: concise 2-5 word concept or section name taken directly from the document's terminology
@@ -1337,6 +1411,7 @@ CRITICAL GROUNDING RULES:
   - pages: exact page reference(s) from the source
 - Allowed categories: core, method, evidence, gap, application.
 - Create sequential roadmap edges (step 1 -> ... -> N, is_roadmap: true) + 1-2 meaningful cross-concept links (is_roadmap: false).`;
+  }
 
   const generated = await generateStructuredJson<{
     nodes: Array<{
@@ -1415,9 +1490,51 @@ CRITICAL GROUNDING RULES:
     },
   });
 
-  const built = buildRoadmapPositionsAndEdges(generated.nodes, generated.edges, isAlgorithmGraph);
-  setCachedAnalysis(cacheKey, built);
-  return built;
+  // Guarantee exact 1-to-1 step parity with resolvedCodeAnalysis.how_to_solve when available
+  let alignedNodes = Array.isArray(generated.nodes) ? [...generated.nodes] : [];
+  if (hasAlgorithm && solveSteps.length >= 2) {
+    alignedNodes.sort((a, b) => (Number(a.step_order) || 0) - (Number(b.step_order) || 0));
+    alignedNodes = solveSteps.map((stepText, idx) => {
+      const candidate = alignedNodes[idx];
+      const fallbackVerb =
+        idx === 0 ? 'READ' : idx === solveSteps.length - 1 ? 'OUTPUT' : idx === 1 ? 'BUILD' : 'COMPUTE';
+      const fallbackDs = resolvedCodeAnalysis.data_structures_used?.[0]?.name || 'Algorithm State';
+      if (candidate) {
+        return {
+          ...candidate,
+          step_order: idx + 1,
+          summary: candidate.summary || stepText,
+        };
+      }
+      return {
+        key: `step-${idx + 1}`,
+        step_order: idx + 1,
+        label: stepText.split(/[:.,(]/)[0].trim().slice(0, 40) || `Step ${idx + 1}`,
+        category: idx === 0 ? 'core' : idx === solveSteps.length - 1 ? 'application' : 'method',
+        type_label: `Step ${idx + 1} · ${fallbackVerb}`,
+        operation_verb: fallbackVerb,
+        data_structure: fallbackDs,
+        state_transition: stepText.slice(0, 140),
+        summary: stepText,
+        pages: 'Document',
+      };
+    });
+  }
+
+  const problemSnippet = String(resolvedCodeAnalysis.problem_statement || effectiveQuery || '').slice(0, 300);
+  const built = buildRoadmapPositionsAndEdges(
+    alignedNodes,
+    generated.edges,
+    isAlgorithmGraph,
+    problemSnippet
+  );
+  const finalResult = {
+    positionedNodes: built.positionedNodes,
+    validEdges: built.validEdges,
+    code_analysis: resolvedCodeAnalysis,
+  };
+  setCachedAnalysis(cacheKey, finalResult);
+  return finalResult;
 }
 
 /**
@@ -1428,23 +1545,44 @@ export async function synthesizeDocumentBundleFromChunks({
   docs,
   chunks,
   learningDepth,
+  focusQuery = '',
   forceRefresh = false,
 }: {
   docs: Array<{ originalFilename: string; totalPages: number }>;
   chunks: RetrievedChunk[];
   learningDepth: string;
+  focusQuery?: string;
   forceRefresh?: boolean;
 }) {
   const validChunks = assertValidChunks(chunks);
+  const effectiveQuery = extractEffectiveFocusQuery(focusQuery);
   const maxPage = Math.max(
     ...docs.map((d) => d.totalPages || 1),
     ...validChunks.map((c) => c.pageNumber || 1),
     1
   );
 
+  const sharedCodeAnalysis = await synthesizeCodeAnalysisFromChunks({
+    chunks: validChunks,
+    focusQuery: effectiveQuery,
+    forceRefresh,
+  });
+
   const [skimRes, graphRes] = await Promise.all([
-    synthesizeTopicSkimmingFromChunks({ docs, chunks: validChunks, learningDepth, forceRefresh }),
-    synthesizeKnowledgeGraphFromChunks({ chunks: validChunks, forceRefresh }),
+    synthesizeTopicSkimmingFromChunks({
+      docs,
+      chunks: validChunks,
+      learningDepth,
+      focusQuery: effectiveQuery,
+      forceRefresh,
+      codeAnalysis: sharedCodeAnalysis,
+    }),
+    synthesizeKnowledgeGraphFromChunks({
+      chunks: validChunks,
+      focusQuery: effectiveQuery,
+      forceRefresh,
+      codeAnalysis: sharedCodeAnalysis,
+    }),
   ]);
 
   return {
@@ -1458,6 +1596,7 @@ export async function synthesizeDocumentBundleFromChunks({
       topics: skimRes.topics || [],
     },
     graph: {
+      problem_statement: sharedCodeAnalysis.problem_statement,
       nodes: graphRes.positionedNodes.map((n) => ({
         id: n.key,
         step_order: n.step_order,
@@ -1469,6 +1608,8 @@ export async function synthesizeDocumentBundleFromChunks({
         state_transition: n.state_transition,
         summary: n.summary,
         pages: n.pages,
+        map_version: n.map_version,
+        problem_statement: n.problem_statement,
         x: n.x,
         y: n.y,
         z: n.z,
