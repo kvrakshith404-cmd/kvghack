@@ -1,0 +1,555 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile stored under /users/{userId}. Contains PII (email) and must only be accessed by the owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 254
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["researcher"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "fullName", "role", "createdAt", "updatedAt"]
+    },
+    "UserDocument": {
+      "title": "UserDocument",
+      "description": "Metadata for an uploaded and extracted user research document (up to 500 pages, max 50 MB).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "originalFilename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "fileType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "fileSize": {
+          "type": "integer"
+        },
+        "processingStatus": {
+          "type": "string",
+          "enum": ["queued", "processing", "completed", "failed"]
+        },
+        "processingError": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "extractedTextStatus": {
+          "type": "string",
+          "enum": ["pending", "completed", "failed"]
+        },
+        "totalPages": {
+          "type": "integer"
+        },
+        "uploadedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "originalFilename",
+        "fileType",
+        "mimeType",
+        "fileSize",
+        "processingStatus",
+        "processingError",
+        "extractedTextStatus",
+        "totalPages",
+        "uploadedAt"
+      ]
+    },
+    "DocumentChunk": {
+      "title": "DocumentChunk",
+      "description": "Extracted text chunk belonging to a user document (pages 1..500, chunkIndex 0..10000).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "documentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pageNumber": {
+          "type": "integer"
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 6000
+        },
+        "tokenCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "documentId",
+        "pageNumber",
+        "chunkIndex",
+        "content",
+        "tokenCount",
+        "createdAt"
+      ]
+    },
+    "ResearchSession": {
+      "title": "ResearchSession",
+      "description": "Research exploration session owned by a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "prompt": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "learningDepth": {
+          "type": "string",
+          "enum": ["beginner", "intermediate", "deep"]
+        },
+        "selectedTool": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "activeTab": {
+          "type": "string",
+          "enum": ["skimming", "graph", "overview"]
+        },
+        "attachments": {
+          "type": "array",
+          "description": "Bounded list of attached filenames (max 20)."
+        },
+        "attachedDocIds": {
+          "type": "array",
+          "description": "Bounded list of attached document IDs (max 20)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "prompt",
+        "learningDepth",
+        "selectedTool",
+        "activeTab",
+        "attachments",
+        "attachedDocIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SessionMessage": {
+      "title": "SessionMessage",
+      "description": "Question or AI answer persisted inside a research session.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 30000
+        },
+        "directEvidence": {
+          "type": "array",
+          "description": "Bounded list of evidence points (max 20)."
+        },
+        "aiInterpretations": {
+          "type": "array",
+          "description": "Bounded list of AI interpretations (max 20)."
+        },
+        "evidenceCoverage": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "sources": {
+          "type": "array",
+          "description": "Bounded list of source citations (max 10)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "sessionId",
+        "role",
+        "content",
+        "directEvidence",
+        "aiInterpretations",
+        "evidenceCoverage",
+        "sources",
+        "createdAt"
+      ]
+    },
+    "SessionGraph": {
+      "title": "SessionGraph",
+      "description": "3D Knowledge Graph & step-by-step execution build pipeline nodes (with optional operation_verb, data_structure, state_transition) and edges for a session.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nodes": {
+          "type": "array",
+          "description": "Bounded list of graph nodes (max 30)."
+        },
+        "edges": {
+          "type": "array",
+          "description": "Bounded list of graph edges (max 60)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "sessionId", "nodes", "edges", "updatedAt"]
+    },
+    "SessionSummary": {
+      "title": "SessionSummary",
+      "description": "Persisted executive summary, topic skimming outline, and algorithm/code/data-structure analysis for a session.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "documentTitle": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "executiveSummary": {
+          "type": "string",
+          "maxLength": 8000
+        },
+        "mainTopicHighlights": {
+          "type": "array",
+          "description": "Bounded list of highlights (max 20)."
+        },
+        "coverageNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "totalPages": {
+          "type": "integer"
+        },
+        "topics": {
+          "type": "array",
+          "description": "Bounded list of skimming topics (max 25)."
+        },
+        "codeAnalysis": {
+          "type": "object",
+          "description": "Structured algorithm, step-by-step solution, and data structure breakdown grounded in the uploaded document."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "sessionId",
+        "documentTitle",
+        "executiveSummary",
+        "mainTopicHighlights",
+        "coverageNote",
+        "totalPages",
+        "topics",
+        "codeAnalysis",
+        "updatedAt"
+      ]
+    },
+    "SavedKnowledgeItem": {
+      "title": "SavedKnowledgeItem",
+      "description": "User-saved topic, insight, concept, or personal learning note.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "sourceReference": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "title", "content", "category", "sourceReference", "createdAt"]
+    },
+    "QuizRecord": {
+      "title": "QuizRecord",
+      "description": "Generated quiz and user attempt result.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "difficulty": {
+          "type": "string",
+          "enum": ["beginner", "intermediate", "deep"]
+        },
+        "questions": {
+          "type": "array",
+          "description": "Bounded list of quiz questions (max 20)."
+        },
+        "totalQuestions": {
+          "type": "integer"
+        },
+        "score": {
+          "type": "integer"
+        },
+        "percentage": {
+          "type": "integer"
+        },
+        "completed": {
+          "type": "boolean"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "sessionId",
+        "title",
+        "difficulty",
+        "questions",
+        "totalQuestions",
+        "score",
+        "percentage",
+        "completed",
+        "completedAt",
+        "createdAt"
+      ]
+    },
+    "LearningProgressEvent": {
+      "title": "LearningProgressEvent",
+      "description": "Learning progress event such as session creation, quiz completion, or effort feedback.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["session", "quiz", "effort_feedback"]
+        },
+        "topic": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "score": {
+          "type": "number"
+        },
+        "selfReportedEffort": {
+          "type": "integer"
+        },
+        "feedback": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "userId",
+        "sessionId",
+        "eventType",
+        "topic",
+        "score",
+        "selfReportedEffort",
+        "feedback",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profile."
+    },
+    "/users/{userId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/UserDocument" },
+      "description": "User-owned uploaded document metadata."
+    },
+    "/users/{userId}/documents/{docId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/DocumentChunk" },
+      "description": "Extracted text chunks for a user document."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/ResearchSession" },
+      "description": "User-owned research sessions."
+    },
+    "/users/{userId}/sessions/{sessionId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/SessionMessage" },
+      "description": "Q&A messages within a research session."
+    },
+    "/users/{userId}/sessions/{sessionId}/graphs/{graphId}": {
+      "schema": { "$ref": "#/entities/SessionGraph" },
+      "description": "Persisted 3D Knowledge Graph for a research session."
+    },
+    "/users/{userId}/sessions/{sessionId}/summaries/{summaryId}": {
+      "schema": { "$ref": "#/entities/SessionSummary" },
+      "description": "Persisted summary and topic skimming outline for a research session."
+    },
+    "/users/{userId}/savedKnowledge/{itemId}": {
+      "schema": { "$ref": "#/entities/SavedKnowledgeItem" },
+      "description": "User-saved knowledge notes, insights, and concepts."
+    },
+    "/users/{userId}/quizzes/{quizId}": {
+      "schema": { "$ref": "#/entities/QuizRecord" },
+      "description": "User-owned quizzes and graded scores."
+    },
+    "/users/{userId}/learningProgress/{eventId}": {
+      "schema": { "$ref": "#/entities/LearningProgressEvent" },
+      "description": "User learning progress and cognitive effort feedback events."
+    }
+  }
+}

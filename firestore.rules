@@ -1,0 +1,416 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny everything unless explicitly granted below.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Hardened Global Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedSignedIn() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 300));
+    }
+
+    function isValidLongStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 1000));
+    }
+
+    function isValidMapList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is map);
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'role', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 254
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.role is string && data.role == 'researcher'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserDocument(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'originalFilename', 'fileType', 'mimeType', 'fileSize',
+          'processingStatus', 'processingError', 'extractedTextStatus', 'totalPages', 'uploadedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'originalFilename', 'fileType', 'mimeType', 'fileSize',
+          'processingStatus', 'processingError', 'extractedTextStatus', 'totalPages', 'uploadedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.originalFilename is string && data.originalFilename.size() >= 1 && data.originalFilename.size() <= 260
+        && data.fileType is string && data.fileType.size() >= 1 && data.fileType.size() <= 16
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 128
+        && data.fileSize is int && data.fileSize >= 0 && data.fileSize <= 52428800
+        && data.processingStatus in ['queued', 'processing', 'completed', 'failed']
+        && data.processingError is string && data.processingError.size() <= 1000
+        && data.extractedTextStatus in ['pending', 'completed', 'failed']
+        && data.totalPages is int && data.totalPages >= 0 && data.totalPages <= 500
+        && data.uploadedAt is timestamp;
+    }
+
+    function isValidDocumentChunk(data, userId, docId) {
+      return data.keys().hasAll(['userId', 'documentId', 'pageNumber', 'chunkIndex', 'content', 'tokenCount', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'documentId', 'pageNumber', 'chunkIndex', 'content', 'tokenCount', 'createdAt'])
+        && data.userId is string && data.userId == userId
+        && data.documentId is string && data.documentId == docId
+        && data.pageNumber is int && data.pageNumber >= 1 && data.pageNumber <= 500
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 10000
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 6000
+        && data.tokenCount is int && data.tokenCount >= 0 && data.tokenCount <= 3000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidResearchSession(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'title', 'prompt', 'learningDepth', 'selectedTool',
+          'activeTab', 'attachments', 'attachedDocIds', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'title', 'prompt', 'learningDepth', 'selectedTool',
+          'activeTab', 'attachments', 'attachedDocIds', 'createdAt', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.prompt is string && data.prompt.size() <= 4000
+        && data.learningDepth in ['beginner', 'intermediate', 'deep']
+        && data.selectedTool is string && data.selectedTool.size() >= 1 && data.selectedTool.size() <= 64
+        && data.activeTab in ['skimming', 'graph', 'overview']
+        && isValidStringList(data.attachments, 20)
+        && isValidStringList(data.attachedDocIds, 20)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSessionMessage(data, userId, sessionId) {
+      return data.keys().hasAll([
+          'userId', 'sessionId', 'role', 'content',
+          'directEvidence', 'aiInterpretations', 'evidenceCoverage', 'sources', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'sessionId', 'role', 'content',
+          'directEvidence', 'aiInterpretations', 'evidenceCoverage', 'sources', 'createdAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.sessionId is string && data.sessionId == sessionId
+        && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 30000
+        && isValidLongStringList(data.directEvidence, 20)
+        && isValidLongStringList(data.aiInterpretations, 20)
+        && data.evidenceCoverage is string && data.evidenceCoverage.size() <= 500
+        && isValidMapList(data.sources, 10)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSessionGraph(data, userId, sessionId) {
+      return data.keys().hasAll(['userId', 'sessionId', 'nodes', 'edges', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'sessionId', 'nodes', 'edges', 'updatedAt'])
+        && data.userId is string && data.userId == userId
+        && data.sessionId is string && data.sessionId == sessionId
+        && isValidMapList(data.nodes, 30)
+        && isValidMapList(data.edges, 60)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCodeAnalysis(ca) {
+      return ca is map
+        && ca.keys().hasAll(['has_code', 'language', 'problem_statement', 'how_to_solve', 'data_structures_used', 'complexity_summary', 'annotated_solution_code'])
+        && ca.keys().hasOnly(['has_code', 'language', 'problem_statement', 'how_to_solve', 'data_structures_used', 'complexity_summary', 'annotated_solution_code'])
+        && ca.has_code is bool
+        && ca.language is string && ca.language.size() <= 64
+        && ca.problem_statement is string && ca.problem_statement.size() <= 3000
+        && isValidStringList(ca.how_to_solve, 20)
+        && isValidMapList(ca.data_structures_used, 15)
+        && ca.complexity_summary is string && ca.complexity_summary.size() <= 300
+        && ca.annotated_solution_code is string && ca.annotated_solution_code.size() <= 20000;
+    }
+
+    function isValidSessionSummary(data, userId, sessionId) {
+      return data.keys().hasAll([
+          'userId', 'sessionId', 'documentTitle', 'executiveSummary',
+          'mainTopicHighlights', 'coverageNote', 'totalPages', 'topics', 'codeAnalysis', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'sessionId', 'documentTitle', 'executiveSummary',
+          'mainTopicHighlights', 'coverageNote', 'totalPages', 'topics', 'codeAnalysis', 'updatedAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.sessionId is string && data.sessionId == sessionId
+        && data.documentTitle is string && data.documentTitle.size() <= 300
+        && data.executiveSummary is string && data.executiveSummary.size() <= 8000
+        && isValidStringList(data.mainTopicHighlights, 20)
+        && data.coverageNote is string && data.coverageNote.size() <= 500
+        && data.totalPages is int && data.totalPages >= 0 && data.totalPages <= 1000
+        && isValidMapList(data.topics, 25)
+        && isValidCodeAnalysis(data.codeAnalysis)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavedKnowledgeItem(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'content', 'category', 'sourceReference', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'title', 'content', 'category', 'sourceReference', 'createdAt'])
+        && data.userId is string && data.userId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 20000
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 64
+        && data.sourceReference is string && data.sourceReference.size() <= 300
+        && data.createdAt is timestamp;
+    }
+
+    function isValidQuizRecord(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'sessionId', 'title', 'difficulty', 'questions',
+          'totalQuestions', 'score', 'percentage', 'completed', 'completedAt', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'sessionId', 'title', 'difficulty', 'questions',
+          'totalQuestions', 'score', 'percentage', 'completed', 'completedAt', 'createdAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.sessionId is string && data.sessionId.size() <= 128
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 300
+        && data.difficulty in ['beginner', 'intermediate', 'deep']
+        && isValidMapList(data.questions, 20)
+        && data.totalQuestions is int && data.totalQuestions >= 1 && data.totalQuestions <= 20
+        && data.score is int && data.score >= 0 && data.score <= data.totalQuestions
+        && data.percentage is int && data.percentage >= 0 && data.percentage <= 100
+        && data.completed is bool
+        && data.completedAt is timestamp
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLearningProgressEvent(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'sessionId', 'eventType', 'topic',
+          'score', 'selfReportedEffort', 'feedback', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'sessionId', 'eventType', 'topic',
+          'score', 'selfReportedEffort', 'feedback', 'createdAt'
+        ])
+        && data.userId is string && data.userId == userId
+        && data.sessionId is string && data.sessionId.size() <= 128
+        && data.eventType in ['session', 'quiz', 'effort_feedback']
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 200
+        && data.score is number && data.score >= 0 && data.score <= 100
+        && data.selfReportedEffort is int && data.selfReportedEffort >= 0 && data.selfReportedEffort <= 5
+        && data.feedback is string && data.feedback.size() <= 2000
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // Connection health check target (single doc get only, no PII)
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Private User Profile (PII Isolation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'updatedAt'])
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+
+      // User Documents
+      match /documents/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(docId)
+          && isVerifiedOwner(userId)
+          && isValidUserDocument(incoming(), userId)
+          && incoming().uploadedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId)
+          && isVerifiedOwner(userId)
+          && isValidUserDocument(incoming(), userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['processingStatus', 'processingError', 'extractedTextStatus', 'totalPages'])
+          && existing().processingStatus != 'completed'
+          && incoming().userId == existing().userId
+          && incoming().uploadedAt == existing().uploadedAt;
+        allow delete: if isValidId(userId) && isValidId(docId) && isVerifiedOwner(userId);
+
+        // Document Chunks (Master Gate: Parent Document must exist and belong to owner)
+        match /chunks/{chunkId} {
+          allow get: if isValidId(userId) && isValidId(docId) && isValidId(chunkId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(docId) && isValidId(chunkId)
+            && isVerifiedOwner(userId)
+            && isValidDocumentChunk(incoming(), userId, docId)
+            && incoming().createdAt == request.time
+            && existsAfter(/databases/$(database)/documents/users/$(userId)/documents/$(docId));
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(docId) && isValidId(chunkId) && isVerifiedOwner(userId);
+        }
+      }
+
+      // Research Sessions
+      match /sessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(sessionId)
+          && isVerifiedOwner(userId)
+          && isValidResearchSession(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(sessionId)
+          && isVerifiedOwner(userId)
+          && isValidResearchSession(incoming(), userId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'prompt', 'learningDepth', 'selectedTool', 'activeTab', 'attachments', 'attachedDocIds', 'updatedAt'])
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(sessionId) && isVerifiedOwner(userId);
+
+        // Session Messages (Master Gate: Parent Session must exist)
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidId(sessionId) && isValidId(messageId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(sessionId) && isValidId(messageId)
+            && isVerifiedOwner(userId)
+            && isValidSessionMessage(incoming(), userId, sessionId)
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/sessions/$(sessionId));
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(sessionId) && isValidId(messageId) && isVerifiedOwner(userId);
+        }
+
+        // Session Knowledge Graph (Master Gate: Parent Session must exist)
+        match /graphs/{graphId} {
+          allow get: if isValidId(userId) && isValidId(sessionId) && isValidId(graphId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(sessionId) && isValidId(graphId)
+            && isVerifiedOwner(userId)
+            && isValidSessionGraph(incoming(), userId, sessionId)
+            && incoming().updatedAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/sessions/$(sessionId));
+          allow update: if isValidId(userId) && isValidId(sessionId) && isValidId(graphId)
+            && isVerifiedOwner(userId)
+            && isValidSessionGraph(incoming(), userId, sessionId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['nodes', 'edges', 'updatedAt'])
+            && incoming().userId == existing().userId
+            && incoming().sessionId == existing().sessionId
+            && incoming().updatedAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/sessions/$(sessionId));
+          allow delete: if isValidId(userId) && isValidId(sessionId) && isValidId(graphId) && isVerifiedOwner(userId);
+        }
+
+        // Session Summary & Skimming (Master Gate: Parent Session must exist)
+        match /summaries/{summaryId} {
+          allow get: if isValidId(userId) && isValidId(sessionId) && isValidId(summaryId) && isOwner(userId);
+          allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(sessionId) && isValidId(summaryId)
+            && isVerifiedOwner(userId)
+            && isValidSessionSummary(incoming(), userId, sessionId)
+            && incoming().updatedAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/sessions/$(sessionId));
+          allow update: if isValidId(userId) && isValidId(sessionId) && isValidId(summaryId)
+            && isVerifiedOwner(userId)
+            && isValidSessionSummary(incoming(), userId, sessionId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['documentTitle', 'executiveSummary', 'mainTopicHighlights', 'coverageNote', 'totalPages', 'topics', 'codeAnalysis', 'updatedAt'])
+            && incoming().userId == existing().userId
+            && incoming().sessionId == existing().sessionId
+            && incoming().updatedAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/sessions/$(sessionId));
+          allow delete: if isValidId(userId) && isValidId(sessionId) && isValidId(summaryId) && isVerifiedOwner(userId);
+        }
+      }
+
+      // Saved Knowledge Notes
+      match /savedKnowledge/{itemId} {
+        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(itemId)
+          && isVerifiedOwner(userId)
+          && isValidSavedKnowledgeItem(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(itemId) && isVerifiedOwner(userId);
+      }
+
+      // Quizzes (Terminal State Locking when completed == true)
+      match /quizzes/{quizId} {
+        allow get: if isValidId(userId) && isValidId(quizId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(quizId)
+          && isVerifiedOwner(userId)
+          && isValidQuizRecord(incoming(), userId)
+          && incoming().completed == false
+          && incoming().score == 0
+          && incoming().percentage == 0
+          && incoming().createdAt == request.time
+          && incoming().completedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(quizId)
+          && isVerifiedOwner(userId)
+          && isValidQuizRecord(incoming(), userId)
+          && existing().completed == false
+          && incoming().completed == true
+          && incoming().diff(existing()).affectedKeys().hasOnly(['score', 'percentage', 'completed', 'completedAt'])
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().completedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(quizId) && isVerifiedOwner(userId);
+      }
+
+      // Learning Progress Events
+      match /learningProgress/{eventId} {
+        allow get: if isValidId(userId) && isValidId(eventId) && isOwner(userId);
+        allow list: if isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(eventId)
+          && isVerifiedOwner(userId)
+          && isValidLearningProgressEvent(incoming(), userId)
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(eventId) && isVerifiedOwner(userId);
+      }
+    }
+  }
+}
